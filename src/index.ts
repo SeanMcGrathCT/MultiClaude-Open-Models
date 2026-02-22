@@ -12,6 +12,7 @@ server.listen(config.port, () => {
 ║           HydraProxy v0.1.0              ║
 ╠══════════════════════════════════════════╣
 ║  Port:        ${String(config.port).padEnd(27)}║
+║  Provider:    ${config.targetProvider.padEnd(27)}║
 ║  Target:      ${config.targetModel.padEnd(27)}║
 ║  Spoofing as: ${config.spoofModel.padEnd(27)}║
 ║  Passthrough: ${(config.passthroughModels.length ? config.passthroughModels.join(", ") : "none").padEnd(27)}║

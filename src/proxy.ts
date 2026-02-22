@@ -7,8 +7,20 @@ import { translateResponsesStream } from "./translators/response-responses.js";
 import { ProxyLogger } from "./logger.js";
 
 const DEFAULT_OPENAI_URL = "https://api.openai.com/v1/chat/completions";
+const DEFAULT_OLLAMA_MESSAGES_URL = "http://127.0.0.1:11434/v1/messages";
 const CHATGPT_API_URL = "https://chatgpt.com/backend-api/codex/responses";
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
+
+// Ollama models with known-good tool calling support
+const OLLAMA_TOOL_CAPABLE = ["qwen2.5", "qwen2.5-coder", "qwen3", "llama3.1", "llama3.2", "mistral", "mistral-nemo", "firefunction"];
+
+function warnIfWeakToolSupport(model: string): void {
+  const supported = OLLAMA_TOOL_CAPABLE.some(m => model.toLowerCase().startsWith(m));
+  if (!supported) {
+    console.warn(`[hydra] Warning: model "${model}" may have limited tool-calling support.`);
+    console.warn(`[hydra] Recommended models: ${OLLAMA_TOOL_CAPABLE.join(", ")}`);
+  }
+}
 
 const LEAD_MARKER = "hydra:lead";
 const TEAMMATE_MARKER = "the user interacts primarily with the team lead";
@@ -96,6 +108,10 @@ export function createProxyServer(config: ProxyConfig): http.Server {
     provider: config.targetProvider,
     passthrough: config.passthroughModels,
   });
+
+  if (config.targetProvider === "ollama") {
+    warnIfWeakToolSupport(config.targetModel);
+  }
 
   return http.createServer(async (req, res) => {
     const pathname = (req.url || "").split("?")[0];
@@ -232,6 +248,62 @@ export function createProxyServer(config: ProxyConfig): http.Server {
 
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
         await translateResponsesStream(upstream.body, res, config.spoofModel);
+
+      } else if (config.targetProvider === "ollama") {
+        // ─── Ollama native Anthropic API — direct passthrough, no translation ───
+        // Ollama speaks the Anthropic Messages API natively at /v1/messages.
+        // We just swap the model name and auth token, then pipe bytes straight through.
+        const ollamaUrl = config.targetUrl || DEFAULT_OLLAMA_MESSAGES_URL;
+
+        // Replace spoofed Claude model name with the real Ollama model
+        const forwardBody = { ...anthropicReq, model: config.targetModel };
+
+        // Local daemon uses "ollama" as a dummy token; cloud direct API uses OLLAMA_API_KEY
+        const ollamaAuth = config.openaiApiKey || "ollama";
+        const ollamaHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          "x-api-key": ollamaAuth,
+          "anthropic-version": "2023-06-01",
+        };
+
+        const upstream = await fetch(ollamaUrl, {
+          method: "POST",
+          headers: ollamaHeaders,
+          body: JSON.stringify(forwardBody),
+        });
+
+        if (!upstream.ok) {
+          const errText = await upstream.text();
+          logger.logError(session, `Ollama ${upstream.status}: ${errText.slice(0, 300)}`);
+          res.writeHead(upstream.status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ type: "error", error: { type: "api_error", message: errText } }));
+          return;
+        }
+
+        if (!upstream.body) {
+          logger.logError(session, "No response body from Ollama");
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ type: "error", error: { type: "api_error", message: "No response body" } }));
+          return;
+        }
+
+        // Pipe Anthropic SSE directly — no translation needed
+        res.writeHead(200, {
+          "Content-Type": upstream.headers.get("content-type") || "text/event-stream",
+          "Cache-Control": "no-cache",
+          "Connection": "keep-alive",
+        });
+        const reader = upstream.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            res.write(value);
+          }
+        } finally {
+          reader.releaseLock();
+          res.end();
+        }
 
       } else {
         // ─── OpenAI Chat Completions ───

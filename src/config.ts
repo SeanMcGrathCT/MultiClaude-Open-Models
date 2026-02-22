@@ -78,6 +78,15 @@ export function loadConfig(args: string[]): ProxyConfig {
       console.error("  Set OPENAI_API_KEY env var, login with: codex --login, or use --target-url for local servers");
       process.exit(1);
     }
+  } else if (targetProvider === "ollama") {
+    // Optional: OLLAMA_API_KEY for direct cloud API access (not needed for local daemon)
+    openaiApiKey = process.env.OLLAMA_API_KEY || "";
+    const host = targetUrl || process.env.HYDRA_TARGET_URL || "http://127.0.0.1:11434";
+    if (openaiApiKey) {
+      console.log(`Ollama provider — cloud API key found, using native Anthropic API at ${host}`);
+    } else {
+      console.log(`Ollama provider — using native Anthropic API at ${host} (local daemon)`);
+    }
   }
 
   if (!targetModel) {
